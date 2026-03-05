@@ -1,0 +1,13 @@
+{
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "lil-gui": "^0.21.0",
+    "three": "^0.183.1"
+  },
+  "devDependencies": {
+    "vite": "^5.0.0"
+  }
+}
