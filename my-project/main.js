@@ -192,11 +192,11 @@ void main(){
   // The fill rises from the bottom (vW.y = world height at base of tree)
   // We don't know exact tree base, but we can use a normalized height relative to fill progress.
   // Map vW.y so the front sweeps from ~0 to ~10 (max tree height)
-  float treeHeight = 10.0; // approximate
+  float treeHeight = 14.0; // generous — covers tallest scaled tree
   float normY = vW.y / treeHeight; // 0 at base, 1 at tip
 
   // Noisy bleed edge — horizontal fbm makes the front look like spreading ink
-  float bleedNoise = fbm2(vW.xz * 0.6 + vec2(uTime * 0.0)) * 0.25; // static noise for organic edge
+  float bleedNoise = fbm2(vW.xz * 0.6) * 0.12; // reduced noise — cleaner top fill
   float bleedEdge  = normY - bleedNoise; // noisy front
   // How far this pixel is below the fill front
   float fillAmt = smoothstep(0.0, 0.12, uFillProgress - bleedEdge);
@@ -219,6 +219,71 @@ void main(){
 const guiP = { bands:3.0, hatch:0.85, hatchAngle:35.0, rim:0.6, ink:0.92 };
 const allMats = [];
 const timeUniform = { value: 0 };
+
+// ─── END-GAME COLOR CYCLE ─────────────────────────────────────────────────────
+// When all 7 trees are painted, background trees slowly cycle through pastel hues.
+// Each background tree gets its own paintMat so we can drive uFillProgress and uPaintColor.
+const bgTreeMats   = [];  // populated during scatter
+let   endgameActive = false;
+let   cycleTimer    = 0;
+const CYCLE_DURATION = 30; // seconds per full color rotation (very slow)
+
+// Pastel hues to cycle through (HSL-ish progression, no green)
+const CYCLE_COLORS = [
+  new THREE.Color('#f2a7b8'), // blush
+  new THREE.Color('#f7c89b'), // peach
+  new THREE.Color('#c9a8e2'), // lavender
+  new THREE.Color('#aab8e8'), // periwinkle
+  new THREE.Color('#90d4e8'), // sky
+  new THREE.Color('#f0e090'), // butter
+  new THREE.Color('#e8a0c0'), // rose
+  new THREE.Color('#f2a7b8'), // back to blush (loop)
+];
+
+// Each bg tree gets its own offset into the color cycle so they're all different
+const bgTreeOffsets = [];
+
+function triggerEndgame() {
+  endgameActive = true;
+  cycleTimer    = 0;
+  bgTreeMats.forEach((mat, i) => {
+    // Random starting offset so each tree is at a different point in the palette
+    bgTreeOffsets[i] = Math.random();
+    const delay = i * 0.15;
+    setTimeout(() => {
+      mat.uniforms.uFillProgress.value = 0.0;
+      // Set initial color from palette based on offset
+      const ci = Math.floor(bgTreeOffsets[i] * CYCLE_COLORS.length) % CYCLE_COLORS.length;
+      mat.uniforms.uPaintColor.value.copy(CYCLE_COLORS[ci]);
+      const startT = performance.now();
+      function fill() {
+        const t = (performance.now() - startT) / 800;
+        mat.uniforms.uFillProgress.value = Math.min(t * 1.6, 1.6);
+        if(t < 1.0) requestAnimationFrame(fill);
+      }
+      fill();
+    }, delay * 1000);
+  });
+}
+
+function updateEndgame(dt) {
+  if(!endgameActive) return;
+  cycleTimer += dt;
+
+  bgTreeMats.forEach((mat, i) => {
+    // Each tree has its own offset so they cycle at different phases — all different colors
+    const t      = ((cycleTimer / CYCLE_DURATION) + bgTreeOffsets[i]) % 1.0;
+    const nSegs  = CYCLE_COLORS.length - 1;
+    const raw    = t * nSegs;
+    const i0     = Math.floor(raw);
+    const i1     = Math.min(i0 + 1, nSegs);
+    const smooth = (raw - i0) ** 2 * (3 - 2 * (raw - i0));
+    const col    = CYCLE_COLORS[i0].clone().lerp(CYCLE_COLORS[i1], smooth);
+    mat.uniforms.uPaintColor.value.copy(col);
+  });
+}
+
+
 
 function toonMat(opts={}) {
   const m = new THREE.ShaderMaterial({
@@ -299,12 +364,13 @@ function add(g,geo,pos,ry=0,mat=null){
 // so the whole tree changes color at once.
 
 const PAINT_COLORS = [
-  { name:'Blush',   hex:'#f2a7b8' },
-  { name:'Peach',   hex:'#f7c89b' },
+  { name:'Blush',      hex:'#f2a7b8' },
+  { name:'Peach',      hex:'#f7c89b' },
   { name:'Periwinkle', hex:'#aab8e8' },
-  { name:'Lavender',hex:'#c9a8e2' },
-  { name:'Sky',     hex:'#90d4e8' },
-  { name:'Butter',  hex:'#f0e090' },
+  { name:'Lavender',   hex:'#c9a8e2' },
+  { name:'Sky',        hex:'#90d4e8' },
+  { name:'Butter',     hex:'#f0e090' },
+  { name:'Rose',       hex:'#e8a0c0' },
 ];
 
 // Fixed positions for the 7 paintable trees (spread around the world)
@@ -322,87 +388,96 @@ const PAINT_TREE_POSITIONS = [
 const paintableTrees = [];
 
 function makePaintableTree(worldPos, treeIdx) {
-  const g = new THREE.Group();
-  const mat = paintMat(); // one shared mat for whole tree
-  const v = treeIdx % 4;  // vary the shape
+  const g   = new THREE.Group();
+  const mat = paintMat();
+  const v   = treeIdx % 3; // variants 0, 1, 2 only
 
-  const addP = (geo, pos, ry=0) => add(g, geo, pos, ry, mat);
-
-  if(v===0){
-    addP(jitter(new THREE.CylinderGeometry(.22,.36,2.4,7),0.04),[0,1.2,0]);
-    [[2.6,3.0,2.9],[2.1,2.6,4.8],[1.6,2.3,6.2],[1.0,2.0,7.4],[0.5,1.5,8.4]].forEach(([r,h,y],i)=>{
-      addP(jitter(new THREE.ConeGeometry(r,h,8),0.07),[0,y,0],i*0.35);
-      if(i<3) addP(jitter(new THREE.ConeGeometry(r*.62,h*.5,7),0.05),[rng(-.3,.3),y-rng(.3,.6),rng(-.3,.3)],i*0.9+0.5);
-    });
-  } else if(v===1){
-    addP(jitter(new THREE.CylinderGeometry(.28,.44,3.2,7),0.05),[0,1.6,0]);
-    addP(jitter(new THREE.CylinderGeometry(.14,.20,1.6,5),0.03),[-0.5,3.6,0.2],0.4);
-    addP(jitter(new THREE.CylinderGeometry(.14,.20,1.6,5),0.03),[ 0.5,3.4,-0.1],-0.3);
-    [[0,5.8,0,2.3],[1.7,5.2,0.7,1.8],[-1.5,5.0,0.6,1.7],[0.5,7.0,-0.4,1.6],[-0.4,6.7,0.9,1.4],[1.0,4.6,1.3,1.4],[-0.8,4.8,-0.7,1.3]]
-      .forEach(([x,y,z,r])=>{const geo=new THREE.IcosahedronGeometry(r,1);jitter(geo,r*0.15);addP(geo,[x,y,z]);});
-  } else if(v===2){
-    addP(jitter(new THREE.CylinderGeometry(.20,.30,4.8,6),0.04),[0,2.4,0]);
-    [[0,6.4,0,1.8],[1.3,5.9,0.7,1.4],[-1.2,5.7,0.6,1.3],[1.9,4.9,0.9,1.1],[-1.6,5.1,-0.5,1.0],[0.6,4.0,1.5,1.0],[0,7.4,0,1.2]]
-      .forEach(([x,y,z,r])=>{
-        const geo=new THREE.IcosahedronGeometry(r,1); jitter(geo,r*0.12);
-        const m2=new THREE.Mesh(geo,mat); m2.position.set(x,y,z); m2.scale.set(1,0.75,1); m2.castShadow=true; g.add(m2);
-      });
-  } else {
-    addP(jitter(new THREE.CylinderGeometry(.55,.75,2.6,9),0.09),[0,1.3,0]);
-    addP(jitter(new THREE.CylinderGeometry(.42,.55,1.4,7),0.07),[0,2.8,0]);
-    [[0,4.8,0,1.6],[1.3,4.3,0.6,1.2],[-1.2,4.2,0.5,1.1],[0.4,5.5,-0.4,1.2],[-0.5,5.0,0.9,1.0],[0.8,3.9,1.1,0.9]]
-      .forEach(([x,y,z,r])=>{
-        const geo=new THREE.IcosahedronGeometry(r,1); jitter(geo,r*0.16);
-        const m2=new THREE.Mesh(geo,mat); m2.position.set(x,y,z); m2.scale.set(1,0.78,1); m2.castShadow=true; g.add(m2);
-      });
+  function P(geo, px, py, pz, ry=0, sx=1, sy=1, sz=1) {
+    const m = new THREE.Mesh(geo, mat);
+    m.position.set(px, py, pz);
+    m.rotation.y = ry;
+    m.scale.set(sx, sy, sz);
+    m.castShadow = true;
+    g.add(m);
+    return m;
   }
 
-  // Position tree on terrain
+  if(v === 0) {
+    // Layered pine
+    P(jitter(new THREE.CylinderGeometry(.22,.36,2.4,7), 0.04), 0,1.2,0);
+    [[2.6,3.0,2.9],[2.1,2.6,4.8],[1.6,2.3,6.2],[1.0,2.0,7.4],[0.5,1.5,8.4]].forEach(([r,h,y],i)=>{
+      P(jitter(new THREE.ConeGeometry(r,h,8),0.07), 0,y,0, i*0.35);
+      if(i<3) P(jitter(new THREE.ConeGeometry(r*.62,h*.5,7),0.05), rng(-.3,.3), y-rng(.3,.6), rng(-.3,.3), i*0.9+0.5);
+    });
+
+  } else if(v === 1) {
+    // Broad deciduous
+    P(jitter(new THREE.CylinderGeometry(.28,.44,3.2,7),0.05), 0,1.6,0);
+    P(jitter(new THREE.CylinderGeometry(.14,.20,1.6,5),0.03),-0.5,3.6, 0.2, 0.4);
+    P(jitter(new THREE.CylinderGeometry(.14,.20,1.6,5),0.03), 0.5,3.4,-0.1,-0.3);
+    [[0,5.8,0,2.3],[1.7,5.2,0.7,1.8],[-1.5,5.0,0.6,1.7],[0.5,7.0,-0.4,1.6],
+     [-0.4,6.7,0.9,1.4],[1.0,4.6,1.3,1.4],[-0.8,4.8,-0.7,1.3]].forEach(([x,y,z,r])=>{
+      P(jitter(new THREE.IcosahedronGeometry(r,1), r*0.15), x,y,z);
+    });
+
+  } else {
+    // Willow
+    P(jitter(new THREE.CylinderGeometry(.20,.30,4.8,6),0.04), 0,2.4,0);
+    [[0,6.4,0,1.8],[1.3,5.9,0.7,1.4],[-1.2,5.7,0.6,1.3],[1.9,4.9,0.9,1.1],
+     [-1.6,5.1,-0.5,1.0],[0.6,4.0,1.5,1.0],[0,7.4,0,1.2]].forEach(([x,y,z,r])=>{
+      P(jitter(new THREE.IcosahedronGeometry(r,1), r*0.12), x,y,z, 0, 1,0.75,1);
+    });
+  }
+
   const groundY = getH(worldPos[0], worldPos[2]);
   g.position.set(worldPos[0], groundY, worldPos[2]);
   g.rotation.y = rng(0, Math.PI*2);
   const s = rng(0.9,1.3); g.scale.set(s,s,s);
   scene.add(g);
 
-  // Store reference for painting logic
   paintableTrees.push({
-    group: g,
-    mat,
+    group: g, mat,
     worldPos: new THREE.Vector3(worldPos[0], groundY, worldPos[2]),
-    colorIdx: treeIdx, // which color slot this tree shows when painted
-    painted: false,
+    colorIdx: treeIdx, painted: false,
   });
 }
-
 PAINT_TREE_POSITIONS.forEach((pos, i) => makePaintableTree(pos, i));
 
-// ─── BACKGROUND TREES (regular B&W) ──────────────────────────────────────────
+// ─── BACKGROUND TREES (regular B&W) ──────────────────────────────────────────────
 function makeTree(v=0){
   const g=new THREE.Group();
+  const leaf = {};
+  const trunk = {};
+
+  function A(geo, px,py,pz, ry=0, opts=leaf, sx=1,sy=1,sz=1){
+    const m=new THREE.Mesh(geo, toonMat(opts));
+    m.position.set(px,py,pz); m.rotation.y=ry; m.scale.set(sx,sy,sz);
+    m.castShadow=m.receiveShadow=true; g.add(m); return m;
+  }
+
   if(v===0){
-    add(g,jitter(new THREE.CylinderGeometry(.22,.36,2.4,7),0.04),[0,1.2,0]);
+    A(jitter(new THREE.CylinderGeometry(.22,.36,2.4,7),0.04), 0,1.2,0, 0, trunk);
     [[2.6,3.0,2.9],[2.1,2.6,4.8],[1.6,2.3,6.2],[1.0,2.0,7.4]].forEach(([r,h,y],i)=>{
-      add(g,jitter(new THREE.ConeGeometry(r,h,8),0.07),[0,y,0],i*0.35);
-      if(i<3) add(g,jitter(new THREE.ConeGeometry(r*.62,h*.5,7),0.05),[rng(-.3,.3),y-rng(.3,.6),rng(-.3,.3)]);
+      A(jitter(new THREE.ConeGeometry(r,h,8),0.07), 0,y,0, i*0.35);
+      if(i<3) A(jitter(new THREE.ConeGeometry(r*.62,h*.5,7),0.05), rng(-.3,.3),y-rng(.3,.6),rng(-.3,.3), i*0.9+0.5);
     });
   }else if(v===1){
-    add(g,jitter(new THREE.CylinderGeometry(.28,.44,3.2,7),0.05),[0,1.6,0]);
+    A(jitter(new THREE.CylinderGeometry(.28,.44,3.2,7),0.05), 0,1.6,0, 0, trunk);
     [[0,5.8,0,2.3],[1.7,5.2,0.7,1.8],[-1.5,5.0,0.6,1.7],[0.5,7.0,-0.4,1.6],[-0.4,6.7,0.9,1.4]]
-      .forEach(([x,y,z,r])=>{const geo=new THREE.IcosahedronGeometry(r,1);jitter(geo,r*0.15);add(g,geo,[x,y,z]);});
+      .forEach(([x,y,z,r])=>{ A(jitter(new THREE.IcosahedronGeometry(r,1),r*0.15), x,y,z); });
   }else if(v===2){
-    add(g,jitter(new THREE.CylinderGeometry(.20,.30,4.8,6),0.04),[0,2.4,0]);
+    A(jitter(new THREE.CylinderGeometry(.20,.30,4.8,6),0.04), 0,2.4,0, 0, trunk);
     [[0,6.4,0,1.8],[1.3,5.9,0.7,1.4],[-1.2,5.7,0.6,1.3],[1.9,4.9,0.9,1.1]].forEach(([x,y,z,r])=>{
-      const geo=new THREE.IcosahedronGeometry(r,1);jitter(geo,r*0.12);const m=add(g,geo,[x,y,z]);m.scale.set(1,0.75,1);
+      A(jitter(new THREE.IcosahedronGeometry(r,1),r*0.12), x,y,z, 0, leaf, 1,0.75,1);
     });
   }else{
-    add(g,jitter(new THREE.CylinderGeometry(.55,.75,2.6,9),0.09),[0,1.3,0]);
+    A(jitter(new THREE.CylinderGeometry(.55,.75,2.6,9),0.09), 0,1.3,0, 0, trunk);
     [[0,4.8,0,1.6],[1.3,4.3,0.6,1.2],[-1.2,4.2,0.5,1.1],[0.4,5.5,-0.4,1.2]].forEach(([x,y,z,r])=>{
-      const geo=new THREE.IcosahedronGeometry(r,1);jitter(geo,r*0.16);const m=add(g,geo,[x,y,z]);m.scale.set(1,0.78,1);
+      A(jitter(new THREE.IcosahedronGeometry(r,1),r*0.16), x,y,z, 0, leaf, 1,0.78,1);
     });
   }
   return g;
 }
-
 function makeBush(){
   const g=new THREE.Group();
   add(g,new THREE.CylinderGeometry(.08,.12,.5,4),[0,.25,0]);
@@ -461,9 +536,14 @@ const tooClose=(x,z)=>paintableTrees.some(pt=>Math.hypot(pt.worldPos.x-x,pt.worl
 for(let i=0;i<200;i++){
   const x=rng(-32,32),z=rng(-32,32);
   if(tooClose(x,z)||!canPlace(x,z,5)||!isAbove(x,z,.6)||!onSlope(x,z)||getH(x,z)>9) continue;
-  const t=makeTree(Math.floor(Math.random()*4));
+  const t=makeTree(Math.floor(Math.random()*3));
   t.position.copy(place(x,z)); t.rotation.y=rng(0,Math.PI*2);
   const s=rng(.7,1.2); t.scale.set(s,s,s); scene.add(t);
+  // Give each background tree its own paintMat so endgame can color it
+  const bgMat = paintMat();
+  bgMat.uniforms.uFillProgress.value = 0.0;
+  t.traverse(child => { if(child.isMesh) child.material = bgMat; });
+  bgTreeMats.push(bgMat);
   placed.push([x,z]);
   if(placed.filter(p=>p).length>=40) break;
 }
@@ -619,6 +699,69 @@ styleEl.textContent = `
 `;
 document.head.appendChild(styleEl);
 
+
+// ─── INTRO SCREEN ─────────────────────────────────────────────────────────────
+const introEl = document.createElement('div');
+introEl.style.cssText = `
+  position:fixed; inset:0; z-index:200;
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  background:#f4f0eb;
+  font-family:'Klee One', cursive;
+  transition: opacity 1.8s ease;
+`;
+introEl.innerHTML = `
+  <div style="max-width:480px; text-align:center; padding:0 32px;">
+    <div style="font-size:clamp(11px,1.4vw,14px); letter-spacing:0.28em; color:#b0a090; margin-bottom:24px; text-transform:lowercase;">a painted world</div>
+    <div style="font-size:clamp(28px,4.2vw,46px); font-weight:400; color:#2a1f1a; line-height:1.5; margin-bottom:18px;">
+      i used to paint<br>the trees purple.
+    </div>
+    <div style="font-size:clamp(13px,1.6vw,16px); color:#7a6a5a; line-height:1.85; margin-bottom:42px;">
+      walk through this world and find<br>
+      the seven glowing trees.<br>
+      press <span style="background:#e8e0d8; padding:2px 9px; border-radius:6px; font-size:0.9em; letter-spacing:0.08em;">E</span> to paint each one.<br><br>
+      <span style="font-size:0.88em; color:#a09080;">WASD or arrow keys to move &nbsp;·&nbsp; shift to run</span>
+    </div>
+    <button id="introBtn" style="
+      font-family:'Klee One', cursive;
+      font-size:clamp(13px,1.5vw,15px);
+      color:#f4f0eb; background:#2a1f1a;
+      border:none; padding:13px 38px; border-radius:32px;
+      cursor:pointer; letter-spacing:0.12em;
+      transition: transform 0.15s, background 0.2s;
+    ">begin &nbsp;→</button>
+  </div>
+`;
+document.body.appendChild(introEl);
+
+// Animate the intro button hover
+const introBtn = document.getElementById('introBtn');
+introBtn.onmouseenter = () => { introBtn.style.transform='scale(1.05)'; introBtn.style.background='#4a3828'; };
+introBtn.onmouseleave = () => { introBtn.style.transform='scale(1)';    introBtn.style.background='#2a1f1a'; };
+
+let introGone = false;
+introBtn.onclick = () => {
+  if(introGone) return;
+  introGone = true;
+  introEl.style.opacity = '0';
+  setTimeout(() => introEl.remove(), 1900);
+};
+
+// Small dot accent — animated subtly
+const introDot = document.createElement('div');
+introDot.style.cssText = `
+  position:absolute; bottom:38px; left:50%; transform:translateX(-50%);
+  display:flex; gap:8px;
+`;
+for(let i=0;i<7;i++){
+  const d=document.createElement('div');
+  d.style.cssText=`width:6px;height:6px;border-radius:50%;background:${
+    ['#f2a7b8','#f7c89b','#aab8e8','#c9a8e2','#90d4e8','#f0e090','#e8a0c0'][i]
+  };opacity:0.7;`;
+  introDot.appendChild(d);
+}
+introEl.appendChild(introDot);
+
+
 // Full-screen poem overlay
 const overlay = document.createElement('div');
 overlay.style.cssText = `
@@ -714,6 +857,9 @@ function showPoemLine(idx) {
   badge.style.animation = 'lineRise 0.8s ease 0.5s forwards';
   badge.style.color     = idx === 6 ? `${color}bb` : 'rgba(60,45,38,0.35)';
   badge.textContent     = idx < 6 ? `✦  ${ROMAN[idx]}  of  vii  ✦` : '✦  complete  ✦';
+
+  // On final line, trigger endgame after poem fades
+  if(idx === 6) setTimeout(triggerEndgame, 5500);
 
   // Hold then fade out
   poemTimer = setTimeout(() => {
@@ -834,7 +980,7 @@ function updatePaintAnims(dt) {
     const fillEase = p < 0.5
       ? 2*p*p
       : 1 - Math.pow(-2*p+2,2)/2;
-    a.mat.uniforms.uFillProgress.value = fillEase * 1.35; // overshoot slightly so top fills fully
+    a.mat.uniforms.uFillProgress.value = fillEase * 1.6; // overshoot more so tip always fills
 
     // ── Squash & stretch — slower, floatier ─────────────────────────────────────
     let scaleY=1, scaleXZ=1;
@@ -885,6 +1031,8 @@ function updatePaintAnims(dt) {
     }
   }
 }
+
+
 
 // Key state for E (edge-triggered)
 let ePrev = false;
@@ -997,6 +1145,7 @@ function animate(){
   if(eNow && !ePrev && nearTree) tryPaint(nearTree);
   ePrev = eNow;
 
+  updateEndgame(dt);
   renderer.render(scene,camera);
 }
 
